@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>족보 데이터 분석 도구 (Gwangsan Kim Clan Tool)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <link href="https://unpkg.com/tabulator-tables@5.5.0/dist/css/tabulator.min.css" rel="stylesheet">
+    <script type="text/javascript" src="https://unpkg.com/tabulator-tables@5.5.0/dist/js/tabulator.min.js"></script>
+    <style>
+        body { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+        #main-container { flex: 1; display: flex; overflow: hidden; }
+        #tree-view { width: 50%; border-right: 1px solid #ddd; overflow: auto; background: #f9fafb; position: relative;}
+        #grid-view { width: 50%; overflow: hidden; }
+        .tabulator { font-size: 13px; }
+        .tabulator-col-title { font-weight: bold; }
+        .error-text { color: #ea580c !important; font-weight: bold; }
+    </style>
+</head>
+<body class="bg-gray-100">
+
+    <div class="p-4 bg-white shadow-md z-10 flex gap-4 items-center flex-wrap">
+        <h1 class="text-xl font-bold text-gray-800 flex items-center gap-2">
+            🏛️ 족보 분석 툴 <span class="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded">v1.0</span>
+        </h1>
+        
+        <div class="flex items-center gap-2 border-l pl-4 border-gray-300">
+            <span class="text-sm text-gray-600 font-bold">Step 1.</span>
+            <input type="file" id="fileInput" accept=".xlsx, .csv" class="border p-1 rounded text-sm bg-gray-50 cursor-pointer hover:bg-gray-100">
+        </div>
+        
+        <div class="flex items-center gap-2 border-l pl-4 border-gray-300">
+            <span class="text-sm text-gray-600 font-bold">Step 2.</span>
+            
+            <input type="text" id="clanSearchInput" placeholder="🔍 본관 검색 (예: 김)" class="border p-2 rounded text-sm w-32 hidden focus:outline-none focus:border-blue-500" title="본관 이름을 검색하세요">
+            
+            <select id="clanSelect" class="border p-2 rounded hidden bg-white cursor-pointer hover:border-blue-500 text-sm max-w-[200px]">
+                <option value="">파일을 먼저 업로드하세요</option>
+            </select>
+        </div>
+
+        <div id="exportGroup" class="hidden flex gap-2 ml-auto items-center">
+            <span class="text-xs text-gray-400 font-bold mr-1">내보내기:</span>
+            
+            <button id="exportSvgBtn" class="bg-teal-600 text-white px-3 py-2 rounded hover:bg-teal-700 text-xs font-bold shadow flex items-center gap-1" title="대용량 족보는 이 버튼 사용 (무제한)">
+                ♾️ 벡터 (SVG)
+            </button>
+
+            <button id="exportImgBtn" class="bg-green-600 text-white px-3 py-2 rounded hover:bg-green-700 text-xs font-bold shadow flex items-center gap-1">
+                📷 이미지 (PNG)
+            </button>
+            
+            <div class="flex flex-col gap-1 border-l pl-2 ml-1 border-gray-300">
+                <button id="exportActiveCsvBtn" class="bg-blue-500 text-white px-3 py-1 rounded hover:bg-blue-600 text-xs shadow flex items-center justify-center gap-1">
+                    💾 화면 CSV
+                </button>
+                <button id="exportHierarchyCsvBtn" class="bg-indigo-600 text-white px-3 py-1 rounded hover:bg-indigo-700 text-xs shadow flex items-center justify-center gap-1">
+                    🌳 계층 CSV
+                </button>
+            </div>
+        </div>
+        
+        <div id="status" class="text-sm text-gray-500 w-full mt-1 pl-1">대기 중...</div>
+    </div>
+
+    <div id="main-container">
+        <div id="tree-view">
+            <div class="sticky top-2 left-2 z-10 bg-white/90 px-3 py-1 rounded text-xs font-bold text-gray-500 shadow inline-block border pointer-events-none">
+                🖱️ 계층 구조 시각화 (스크롤 가능)
+                <div id="tree-legend" class="hidden mt-1 pt-1 border-t text-[10px]">
+                    <span class="inline-block w-2 h-2 rounded-full bg-gray-400 mr-1"></span>정상
+                    <span class="inline-block w-2 h-2 rounded-full bg-orange-500 ml-2 mr-1"></span>순환오류(Loop)
+                </div>
+            </div>
+            <svg id="treeSvg"></svg>
+        </div>
+        <div id="grid-view"></div>
+    </div>
+
+    <script>
+        let rawData = [];
+        let table = null;
+        let allClansList = []; // 검색을 위한 전체 본관 리스트 저장소
+
+        // 1. 파일 읽기
+        document.getElementById('fileInput').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            const reader = new FileReader();
+            
+            reader.onload = function(e) {
+                try {
+                    const data = new Uint8Array(e.target.result);
+                    const workbook = XLSX.read(data, {type: 'array'});
+                    const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+                    rawData = XLSX.utils.sheet_to_json(firstSheet, { defval: "" });
+                    
+                    if (rawData.length === 0) {
+                        alert("데이터가 비어있습니다.");
+                        return;
+                    }
+
+                    // 전처리
+                    rawData = rawData.map(row => {
+                        const newRow = {};
+                        for (let key in row) {
+                            newRow[key.replace(/\s+/g, '')] = row[key];
+                        }
+                        return newRow;
+                    });
+
+                    document.getElementById('status').innerText = `데이터 ${rawData.length}건 로드됨. 본관 목록 분석 중...`;
+                    initClanSelect(rawData);
+                } catch (err) {
+                    alert("파일 읽기 오류: " + err.message);
+                }
+            };
+            reader.readAsArrayBuffer(file);
+        });
+
+        // 2. [개선됨] 본관 추출, 정렬 및 초기화
+        function initClanSelect(data) {
+            if (!data[0].hasOwnProperty('본관')) {
+                alert("오류: 엑셀 파일에 '본관' 컬럼이 없습니다.");
+                return;
+            }
+
+            // (1) 본관별 인원 수 계산
+            const clanCounts = {};
+            data.forEach(d => {
+                const clan = d['본관'];
+                if (clan) {
+                    clanCounts[clan] = (clanCounts[clan] || 0) + 1;
+                }
+            });
+
+            // (2) 리스트 변환 및 정렬 (인원 많은 순 DESC -> 가나다순 ASC)
+            allClansList = Object.keys(clanCounts).map(clan => ({
+                name: clan,
+                count: clanCounts[clan]
+            }));
+
+            allClansList.sort((a, b) => {
+                if (b.count !== a.count) {
+                    return b.count - a.count; // 인원 수 내림차순
+                }
+                return a.name.localeCompare(b.name); // 가나다 오름차순
+            });
+
+            // (3) 화면 렌더링
+            renderClanOptions(allClansList);
+            
+            // UI 활성화
+            document.getElementById('clanSelect').classList.remove('hidden');
+            document.getElementById('clanSearchInput').classList.remove('hidden');
+            document.getElementById('status').innerText = `분석 완료. 총 ${allClansList.length}개의 본관이 확인되었습니다.`;
+        }
+
+        // [신규] 본관 옵션 렌더링 함수 (검색 시 재사용)
+        function renderClanOptions(list) {
+            const select = document.getElementById('clanSelect');
+            select.innerHTML = '<option value="">🔽 본관 선택</option>';
+            
+            list.forEach(item => {
+                const option = document.createElement('option');
+                option.value = item.name;
+                // 인원 수를 보기 좋게 표시
+                option.innerText = `${item.name} (${item.count.toLocaleString()}명)`;
+                select.appendChild(option);
+            });
+            
+            // 검색 결과가 없으면 안내
+            if (list.length === 0) {
+                const option = document.createElement('option');
+                option.innerText = "검색 결과 없음";
+                option.disabled = true;
+                select.appendChild(option);
+            }
+        }
+
+        // [신규] 검색창 이벤트 리스너
+        document.getElementById('clanSearchInput').addEventListener('input', function(e) {
+            const keyword = e.target.value.toLowerCase().trim();
+            
+            // 검색어가 포함된 본관만 필터링
+            const filteredList = allClansList.filter(item => 
+                item.name.toLowerCase().includes(keyword)
+            );
+            
+            renderClanOptions(filteredList);
+        });
+
+        // 3. 본관 선택 시 로직
+        document.getElementById('clanSelect').addEventListener('change', function() {
+            const selectedClan = this.value;
+            if (!selectedClan) return;
+            
+            document.getElementById('treeSvg').innerHTML = '';
+            document.getElementById('status').innerHTML = `<span class="text-blue-600 font-bold">🔄 ${selectedClan} 분석 중...</span>`;
+            document.getElementById('exportGroup').classList.add('hidden');
+            document.getElementById('tree-legend').classList.add('hidden');
+
+            setTimeout(() => {
+                try {
+                    const clanData = rawData.filter(d => d['본관'] === selectedClan);
+                    
+                    let processedData = processHierarchy(clanData); 
+                    
+                    const loopResult = detectAndBreakLoops(processedData);
+                    processedData = loopResult.data;
+
+                    renderTable(processedData);
+                    renderTree(processedData);
+                    
+                    document.getElementById('exportGroup').classList.remove('hidden');
+                    document.getElementById('tree-legend').classList.remove('hidden');
+                    
+                    let statusMsg = `✅ 분석 완료. (총 ${processedData.length}명)`;
+                    if (loopResult.errorCount > 0) {
+                        statusMsg += ` <span class="text-orange-600 font-bold">⚠️ 순환 오류 ${loopResult.errorCount}건 임시 차단됨</span>`;
+                        alert(`⚠️ 데이터 경고\n\n${loopResult.errorCount}건의 순환 참조(Loop) 오류가 발견되었습니다.\n시각화를 위해 해당 연결을 임시로 해제했습니다.`);
+                    }
+                    document.getElementById('status').innerHTML = statusMsg;
+
+                } catch (err) {
+                    alert("오류 발생: " + err.message);
+                    console.error(err);
+                }
+            }, 100);
+        });
+
+        // 4-1. 부자 관계 연결
+        function processHierarchy(data) {
+            const parseLocation = (loc) => {
+                if (!loc) return 999999;
+                const locStr = String(loc);
+                const bookMatch = locStr.match(/(\d+)책/);
+                const pageMatch = locStr.match(/(\d+)면/);
+                const book = bookMatch ? parseInt(bookMatch[1]) : 0;
+                const page = pageMatch ? parseInt(pageMatch[1]) : 0;
+                return (book * 1000) + page;
+            };
+
+            data.forEach(d => {
+                d._locScore = parseLocation(d['원문위치']);
+                d._parentId = null;
+                d._parentName = "";
+                d._isLoop = false;
+            });
+
+            const nameMap = {};
+            data.forEach(d => {
+                const name = d['성명'] ? String(d['성명']).split('(')[0] : "";
+                if (!name) return;
+                if (!nameMap[name]) nameMap[name] = [];
+                nameMap[name].push(d);
+            });
+
+            data.forEach(child => {
+                let fatherRaw = child['부'];
+                if (!fatherRaw) return;
+                let fatherName = String(fatherRaw).split('(')[0].replace('(子)', '').trim();
+                const candidates = nameMap[fatherName];
+
+                if (candidates && candidates.length > 0) {
+                    if (candidates.length === 1) {
+                        child._parentId = candidates[0].personid;
+                        child._parentName = candidates[0]['성명'];
+                    } else {
+                        let best = null;
+                        let minDiff = Infinity;
+                        candidates.forEach(cand => {
+                            const diff = Math.abs(child._locScore - cand._locScore);
+                            if (diff < minDiff) {
+                                minDiff = diff;
+                                best = cand;
+                            }
+                        });
+                        if (best) {
+                            child._parentId = best.personid;
+                            child._parentName = best['성명'];
+                        }
+                    }
+                }
+            });
+            return data;
+        }
+
+        // 4-2. 순환 참조 감지
+        function detectAndBreakLoops(data) {
+            let errorCount = 0;
+            const idMap = {};
+            data.forEach(d => idMap[d.personid] = d);
+
+            data.forEach(node => {
+                let visited = new Set();
+                let curr = node;
+                while (curr._parentId && idMap[curr._parentId]) {
+                    const parentId = curr._parentId;
+                    if (visited.has(parentId) || parentId === node.personid) {
+                        node._isLoop = true;
+                        node._loopMsg = `순환오류: 본인이 본인의 조상으로 연결됨`;
+                        node._originalParentId = node._parentId;
+                        node._parentId = null; 
+                        errorCount++;
+                        break;
+                    }
+                    visited.add(curr.personid);
+                    curr = idMap[parentId];
+                }
+            });
+            return { data, errorCount };
+        }
+
+        // 5. 테이블 렌더링
+        function renderTable(data) {
+            if (data.length === 0) return;
+            const sample = data[0];
+            const allKeys = Object.keys(sample).filter(key => 
+                !['_locScore', '_parentId', '_parentName', 'children', 'id', '_isLoop', '_loopMsg', '_originalParentId', '_descendantCount', '_childrenList'].includes(key)
+            );
+
+            let columns = [];
+            columns.push({ 
+                title: "성명", field: "성명", frozen: true, headerFilter:"input", width: 100,
+                formatter: function(cell) {
+                    const row = cell.getRow().getData();
+                    const val = cell.getValue();
+                    return row._isLoop ? `<span class="error-text">⚠️ ${val}</span>` : val;
+                }
+            });
+            columns.push({ title: "내 ID", field: "personid", frozen: true, headerFilter:"input", width: 110, hozAlign:"center" });
+
+            columns.push({ 
+                title: "↳ [분석] 부친 ID", 
+                field: "_parentId", width: 130, hozAlign:"center", headerFilter:"input",
+                formatter: function(cell) {
+                    const row = cell.getRow().getData();
+                    if (row._isLoop) return `<span class="error-text">(순환차단)</span>`;
+                    const val = cell.getValue();
+                    return val ? `<span style='color:blue; font-weight:bold;'>${val}</span>` : "-";
+                },
+                formatterParams: { output: false }
+            });
+            columns.push({ title: "↳ [분석] 부친 성명", field: "_parentName", width: 100, color: "#e6f7ff" });
+
+            allKeys.forEach(key => {
+                if (key !== "성명" && key !== "personid") {
+                    columns.push({ title: key, field: key, headerFilter:"input", minWidth: 100 });
+                }
+            });
+
+            if(table) table.destroy();
+            table = new Tabulator("#grid-view", {
+                data: data,
+                layout: "fitData", height: "100%", columns: columns, movableColumns: true,
+                downloadConfig:{ source: "active", columnHeaders:true, columnGroups:false, rowGroups:false, columnCalcs:false, dataTree:false }, 
+            });
+        }
+
+        // 6. 트리 렌더링
+        function renderTree(originalData) {
+            let visData = originalData.map(d => ({...d}));
+            const currentIds = new Set(visData.map(d => d.personid));
+            const VIRTUAL_ROOT_ID = "VIRTUAL_ROOT_SYSTEM";
+            
+            visData.forEach(d => {
+                if (!d._parentId || !currentIds.has(d._parentId)) d._parentId = VIRTUAL_ROOT_ID;
+            });
+            visData.push({ personid: VIRTUAL_ROOT_ID, 성명: "SystemRoot", _parentId: null });
+
+            let root;
+            try {
+                root = d3.stratify().id(d => d.personid).parentId(d => d._parentId)(visData);
+            } catch (e) {
+                alert("트리 생성 실패: 구조적 오류 확인 필요"); return;
+            }
+
+            const container = document.getElementById('tree-view');
+            const dx = 25; const dy = 180;
+            const tree = d3.tree().nodeSize([dx, dy]);
+
+            root.sort((a, b) => (a.data._locScore || 0) - (b.data._locScore || 0));
+            tree(root);
+
+            let x0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+            root.each(d => {
+                if (d.x > x1) x1 = d.x; if (d.x < x0) x0 = d.x; if (d.y > y1) y1 = d.y;
+            });
+
+            const svgHeight = Math.max(container.clientHeight, x1 - x0 + dx * 4);
+            const svgWidth = Math.max(container.clientWidth, y1 + dy * 2);
+
+            const svg = d3.select("#treeSvg");
+            svg.html("").attr("width", svgWidth).attr("height", svgHeight)
+               .style("font", "12px sans-serif").style("background-color", "white");
+
+            const g = svg.append("g").attr("transform", `translate(${dy/2},${-x0 + dx * 2})`);
+
+            g.append("g").attr("fill", "none").attr("stroke", "#999").attr("stroke-opacity", 0.6).attr("stroke-width", 1.5)
+                .selectAll("path").data(root.links()).join("path")
+                .attr("d", d3.linkHorizontal().x(d => d.y).y(d => d.x))
+                .attr("stroke", d => d.source.id === VIRTUAL_ROOT_ID ? "none" : "#999");
+
+            const node = g.append("g").attr("stroke-linejoin", "round").attr("stroke-width", 3)
+                .selectAll("g").data(root.descendants()).join("g")
+                .attr("transform", d => `translate(${d.y},${d.x})`);
+
+            node.filter(d => d.id === VIRTUAL_ROOT_ID).attr("display", "none");
+
+            node.append("circle")
+                .attr("fill", d => d.data._isLoop ? "#ea580c" : (d.children ? "#555" : "#999"))
+                .attr("r", d => d.data._isLoop ? 4 : 3);
+
+            node.append("text")
+                .attr("dy", "0.31em").attr("x", d => d.children ? -6 : 6)
+                .attr("text-anchor", d => d.children ? "end" : "start")
+                .text(d => d.data._isLoop ? `⚠️ ${d.data['성명']}` : d.data['성명'])
+                .attr("fill", d => d.data._isLoop ? "#ea580c" : "black")
+                .attr("font-weight", d => d.data._isLoop ? "bold" : "normal")
+                .clone(true).lower().attr("stroke", "white");
+        }
+
+        // 7. 버튼 이벤트
+
+        // [A] 화면 그대로 저장
+        document.getElementById('exportActiveCsvBtn').addEventListener('click', function() {
+            const selectedClan = document.getElementById('clanSelect').value || "전체";
+            if(table) table.download("csv", `족보_화면필터_${selectedClan}.csv`);
+        });
+
+        // [B] 계층 정렬 저장
+        document.getElementById('exportHierarchyCsvBtn').addEventListener('click', function() {
+            if (!table) return;
+            const selectedClan = document.getElementById('clanSelect').value || "전체";
+            const allData = table.getData(); 
+            const idMap = {}; const roots = [];
+            allData.forEach(d => { d._childrenList = []; idMap[d.personid] = d; });
+            allData.forEach(d => {
+                if (d._parentId && idMap[d._parentId]) idMap[d._parentId]._childrenList.push(d);
+                else roots.push(d);
+            });
+            function calculateWeight(node) {
+                let count = 0;
+                if (node._childrenList) node._childrenList.forEach(c => count += 1 + calculateWeight(c));
+                node._totalDescendants = count;
+                return count;
+            }
+            roots.forEach(root => calculateWeight(root));
+            let sortedList = [];
+            function traverse(node) {
+                sortedList.push(node);
+                if (node._childrenList) {
+                    node._childrenList.sort((a, b) => {
+                        if (b._totalDescendants === a._totalDescendants) return (a._locScore || 0) - (b._locScore || 0);
+                        return b._totalDescendants - a._totalDescendants;
+                    });
+                    node._childrenList.forEach(c => traverse(c));
+                }
+            }
+            roots.sort((a, b) => b._totalDescendants - a._totalDescendants);
+            roots.forEach(root => traverse(root));
+            const finalData = sortedList.map(d => {
+                const { _childrenList, _totalDescendants, _isLoop, _loopMsg, _originalParentId, ...rest } = d; 
+                if (_isLoop) rest['오류메모'] = "순환오류 발생";
+                return rest;
+            });
+            const ws = XLSX.utils.json_to_sheet(finalData);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, "계층정렬데이터");
+            XLSX.writeFile(wb, `족보_계층정렬_${selectedClan}.csv`);
+        });
+
+        // [C] SVG 저장 (벡터)
+        document.getElementById('exportSvgBtn').addEventListener('click', function() {
+            const svgElement = document.querySelector("#treeSvg");
+            if (!svgElement || svgElement.innerHTML === "") { alert("저장할 데이터가 없습니다."); return; }
+            const selectedClan = document.getElementById('clanSelect').value || "Unknown";
+            const serializer = new XMLSerializer();
+            let source = serializer.serializeToString(svgElement);
+            if(!source.match(/^<svg[^>]+xmlns="http\:\/\/www\.w3\.org\/2000\/svg"/)) source = source.replace(/^<svg/, '<svg xmlns="http://www.w3.org/2000/svg"');
+            const blob = new Blob([source], {type: "image/svg+xml;charset=utf-8"});
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            const dateStr = new Date().toISOString().slice(0,10);
+            a.download = `족보_벡터원본_${selectedClan}_${dateStr}.svg`;
+            a.href = url; a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 100);
+        });
+
+        // [D] 이미지 저장 (안전모드)
+        document.getElementById('exportImgBtn').addEventListener('click', function() {
+            const svgElement = document.querySelector("#treeSvg");
+            if (!svgElement || svgElement.innerHTML === "") { alert("저장할 이미지가 없습니다."); return; }
+            const selectedClan = document.getElementById('clanSelect').value || "Unknown";
+            const width = parseFloat(svgElement.getAttribute("width"));
+            const height = parseFloat(svgElement.getAttribute("height"));
+            const MAX_DIMENSION = 14000; let scaleFactor = 3; 
+            if (width * scaleFactor > MAX_DIMENSION || height * scaleFactor > MAX_DIMENSION) {
+                const maxSide = Math.max(width, height);
+                scaleFactor = MAX_DIMENSION / maxSide; 
+                if (scaleFactor < 0.5) if(!confirm("이미지가 너무 커서 품질이 저하될 수 있습니다. '벡터(SVG)'로 저장하시겠습니까?")) return;
+            }
+            const serializer = new XMLSerializer();
+            let source = serializer.serializeToString(svgElement);
+            if(!source.match(/^<svg[^>]+xmlns="http\:\/\/www\.w3\.org\/2000\/svg"/)) source = source.replace(/^<svg/, '<svg xmlns="http://www.w3.org/2000/svg"');
+            const base64Source = btoa(unescape(encodeURIComponent(source)));
+            const imageSrc = "data:image/svg+xml;base64," + base64Source;
+            const canvas = document.createElement("canvas");
+            canvas.width = width * scaleFactor; canvas.height = height * scaleFactor;
+            const ctx = canvas.getContext("2d");
+            ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+            const img = new Image();
+            img.onload = function() {
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                const a = document.createElement("a");
+                const dateStr = new Date().toISOString().slice(0,10);
+                a.download = `족보_시각화_${selectedClan}_${dateStr}.png`;
+                a.href = canvas.toDataURL("image/png"); a.click();
+            };
+            img.onerror = function() { alert("변환 실패: '벡터(SVG)' 버튼을 이용하세요."); };
+            img.src = imageSrc;
+        });
+    </script>
+</body>
+</html>
